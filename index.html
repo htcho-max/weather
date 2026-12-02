@@ -2970,5 +2970,101 @@ if(startMode==='gps'){
 const savedRc = refreshPlace(store.get('weather:rcPlace', null));
 if(savedRc && savedRc.lat!=null){ rcPicker.set(savedRc.sel); loadRegion(savedRc); } else renderRegion();
 </script>
+<script>
+/* 뒤로 가기 지킴이 (가족 앱 공통, 2026-12-02 · 원본: town 저장소 shared/back-guard.js)
+ * 휴대폰 뒤로 가기를 눌러도 앱이 바로 꺼지지 않고 한 단계씩 돌아가게 한다.
+ *  1) 앱이 window.__backStep() 을 주면 먼저 부른다 (true = 한 단계 처리함)
+ *  2) 열린 창(대화상자·팝업·시트)을 닫는다: <dialog open> → Esc 키 → 창 안의 닫기 버튼
+ *  3) 닫을 것이 없으면 "한 번 더 누르면 나가요" → 2초 안에 또 누르면 정말 나감
+ * 앱의 화면 이동(해시·history 라우터)은 그대로 둔다 — 그 기록은 브라우저가 알아서 돌아감.
+ */
+(function () {
+  if (window.__backGuard) return;
+  window.__backGuard = 1;
+  var KEY = '__bg', armed = false, last = 0, known = 0, skip = false;
+  var H = history, _push = H.pushState, _rep = H.replaceState;
+  function tag(s) { return s && typeof s === 'object' ? Object.assign({}, s, { __bg: 1 }) : { __bg: 1, __v: s === undefined ? null : s }; }
+  function arm() { if (armed) return; try { _push.call(H, tag(H.state), ''); armed = true; known = H.length; } catch (e) {} }
+  // 지킴이를 쌓은 뒤 앱이 만드는 화면 기록에는 모두 표시를 붙인다 → 표시 없는 칸 = 앱을 열었을 때의 첫 칸
+  try {
+    H.pushState = function (s, t, u) { var r = _push.call(H, armed ? tag(s) : s, t, u); known = H.length; return r; };
+    H.replaceState = function (s, t, u) { return _rep.call(H, armed && H.state && H.state[KEY] ? tag(s) : s, t, u); };
+  } catch (e) {}
+  addEventListener('hashchange', function () { if (armed && !(H.state && H.state[KEY])) try { _rep.call(H, tag(H.state), ''); } catch (e) {} known = Math.max(known, H.length); });
+  // 브라우저는 사용자 동작 없이 쌓은 기록을 뒤로 가기에서 건너뛸 수 있어서, 첫 손길 뒤에 쌓는다
+  ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) { addEventListener(ev, arm, { once: true, capture: true }); });
+
+  function vis(el) {
+    if (!el || !el.getClientRects().length) return false;
+    var s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0.05;
+  }
+  // 화면을 크게 덮는 떠 있는 층(창·시트·전체 화면 팝업)
+  function layers() {
+    var out = [], all = document.body ? document.body.querySelectorAll('*') : [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i], s = getComputedStyle(el);
+      if ((s.position !== 'fixed' && s.position !== 'absolute') || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') continue;
+      var z = parseInt(s.zIndex, 10);
+      if (!(z >= 10)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width < innerWidth * 0.45 || r.height < innerHeight * 0.3) continue;
+      if (!vis(el) || el.id === 'bgToast') continue;
+      if (el.getAttribute('aria-hidden') === 'true') continue;
+      out.push(el);
+    }
+    return out;
+  }
+  var CLOSE_RE = /^(닫기|✕|✖|×|x|X|취소|돌아가기|뒤로|뒤로 가기|그만두기|확인|알겠어요|좋아요)$/;
+  function closeBtn(root) {
+    var bs = root.querySelectorAll('button,[role=button],a');
+    for (var i = 0; i < bs.length; i++) {
+      var b = bs[i], t = (b.textContent || '').trim(), a = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
+      if (!vis(b)) continue;
+      if (CLOSE_RE.test(t) || /닫기|close|뒤로|back/i.test(a) || /(^|\s|-)(close|closer|x-btn|btn-close|modal-close)(\s|-|$)/i.test(b.className || '')) return b;
+    }
+    return null;
+  }
+  function closeTop() {
+    var d = document.querySelectorAll('dialog[open]');
+    if (d.length) { try { d[d.length - 1].close(); return true; } catch (e) {} }
+    var before = layers();
+    if (!before.length) return false;
+    var top = before[before.length - 1];
+    var esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+    try { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', esc)); document.dispatchEvent(new KeyboardEvent('keyup', esc)); } catch (e) {}
+    if (!vis(top) || layers().length < before.length) return true;
+    var b = closeBtn(top);
+    if (b) { b.click(); return true; }
+    return false;
+  }
+  function toast(msg) {
+    var t = document.getElementById('bgToast');
+    if (!t) {
+      t = document.createElement('div'); t.id = 'bgToast';
+      t.style.cssText = 'position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 72px);transform:translateX(-50%);z-index:2147483647;background:rgba(40,36,60,.92);color:#fff;padding:10px 18px;border-radius:18px;font:15px/1.3 system-ui,sans-serif;pointer-events:none;transition:opacity .25s;opacity:0';
+      document.body.appendChild(t);
+    }
+    t.textContent = msg; t.style.opacity = '1'; clearTimeout(t._h); t._h = setTimeout(function () { t.style.opacity = '0'; }, 1900);
+  }
+  addEventListener('popstate', function (e) {
+    if (skip) { skip = false; return; }
+    if (e.state && e.state[KEY]) {             // 앱 화면 기록 사이를 이동 → 앱 라우터가 처리. 단, 열린 창이 있으면 창부터 닫고 화면은 그대로
+      if (armed && closeTop()) { try { e.stopImmediatePropagation(); } catch (err) {} skip = true; H.go(1); }
+      return;
+    }
+    if (!armed) return;                        // 우리 칸이 없을 때(이미 나가는 중)
+    if (H.length > known) { known = H.length; try { _rep.call(H, tag(H.state), ''); } catch (err) {} return; } // #해시 이동으로 새 칸이 생김(뒤로 가기 아님)
+    armed = false;
+    var done = false;
+    try { done = typeof window.__backStep === 'function' && window.__backStep() === true; } catch (err) {}
+    if (!done) done = closeTop();
+    if (done) { arm(); return; }
+    var now = Date.now();
+    if (now - last < 2000) { try { H.back(); } catch (err) {} return; }
+    last = now; toast('한 번 더 누르면 나가요'); arm();
+  });
+})();
+</script>
 </body>
 </html>
